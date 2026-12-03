@@ -95,21 +95,36 @@ export interface AutoConnect {
 }
 
 /**
- * Where a pairing at the printer's own screen stands. `waiting` is the
- * question on the printer's screen, `approved` a person who pressed yes while
- * the printer registers, and `admitted` the printer let in. The other three
- * end the pairing.
+ * Where a pairing at the printer's own screen stands. `preparing` is the key
+ * exchange before there is a code, `waiting` the code on both screens and the
+ * question on the printer's, `approved` a person who pressed yes while the
+ * printer registers, and `admitted` the printer let in. The others end the
+ * pairing: `tampered` is an exchange somebody in between changed, and
+ * `failed` a printer that broke off the exchange.
  */
 export type PairingState =
-  'waiting' | 'approved' | 'admitted' | 'refused' | 'expired' | 'withdrawn';
+  | 'preparing'
+  | 'waiting'
+  | 'approved'
+  | 'admitted'
+  | 'refused'
+  | 'expired'
+  | 'withdrawn'
+  | 'tampered'
+  | 'failed';
 
 /** A pairing this server sent to a printer, as the screen draws it. */
 export interface PrinterPairingView {
-  /** The code the printer shows, which the person checks before pressing yes. */
+  /**
+   * The six digits this server and the printer both show, which the person
+   * compares before pressing yes. Empty until the key exchange is done.
+   */
   code: string;
   /** The address the pairing went to, as host:port. */
   printer: string;
   state: PairingState;
+  /** Whether the printer installs this server's own authority on yes. */
+  trustsAuthority?: boolean | undefined;
 }
 
 /**

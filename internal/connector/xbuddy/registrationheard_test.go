@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -12,26 +11,26 @@ import (
 	"github.com/prusa3d/prusa-connect/internal/kernel/admission"
 )
 
-// A registration is reported with the address it came from, before the printer
+// A registration is reported with its Pairing-Proof, before the printer
 // is given its code. An approval made there answers the printer's first poll,
 // which is what lets a printer paired at its own screen join with nothing
 // more from the person (ADR-20261126-qca).
-func TestARegistrationIsHeardWithItsAddressBeforeTheCodeIsAnswered(t *testing.T) {
+func TestARegistrationIsHeardWithItsProofBeforeTheCodeIsAnswered(t *testing.T) {
 	t.Parallel()
 
 	driver := NewDriver(ModeToken, 4, 0, "", nil)
 	host := &takeOne{baseline: driver.Baseline(), sessions: make(chan *Session, 1)}
 
 	var (
-		mu    sync.Mutex
-		heard []admission.Registration
-		from  []netip.Addr
+		mu     sync.Mutex
+		heard  []admission.Registration
+		proofs []string
 	)
 
-	driver.HearRegistrations(func(ctx context.Context, registration admission.Registration, at netip.Addr) {
+	driver.HearRegistrations(func(ctx context.Context, registration admission.Registration, proof string) {
 		mu.Lock()
 		heard = append(heard, registration)
-		from = append(from, at)
+		proofs = append(proofs, proof)
 		mu.Unlock()
 
 		if _, err := driver.Approve(ctx, registration.Code, "user:alice"); err != nil {
@@ -59,6 +58,8 @@ func TestARegistrationIsHeardWithItsAddressBeforeTheCodeIsAnswered(t *testing.T)
 		t.Fatal(err)
 	}
 
+	begin.Header.Set(pairingProofHeader, strings.Repeat("ab", 32))
+
 	begun, err := server.Client().Do(begin)
 	if err != nil {
 		t.Fatal(err)
@@ -74,15 +75,15 @@ func TestARegistrationIsHeardWithItsAddressBeforeTheCodeIsAnswered(t *testing.T)
 		t.Fatalf("heard %d registrations, want 1", len(heard))
 	}
 
-	got, at := heard[0], from[0]
+	got, proof := heard[0], proofs[0]
 	mu.Unlock()
 
 	if got.Code != code || got.Serial != "SN-HEARD" || got.Fingerprint != "FINGERPRINT-HEARD" || got.Model != "1.4.0" {
 		t.Fatalf("heard %+v for code %q", got, code)
 	}
 
-	if at != netip.MustParseAddr("127.0.0.1") {
-		t.Fatalf("heard it from %s, want the connection's own remote address", at)
+	if proof != strings.Repeat("ab", 32) {
+		t.Fatalf("heard the proof %q, want the header the printer sent", proof)
 	}
 
 	poll, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+registerPath, nil)
@@ -104,26 +105,24 @@ func TestARegistrationIsHeardWithItsAddressBeforeTheCodeIsAnswered(t *testing.T)
 	}
 }
 
-// A forwarded header names whatever the caller wrote, so it never stands in
-// for the address a registration came from.
-func TestAForwardedHeaderIsNotTheAddressARegistrationCameFrom(t *testing.T) {
+// A header longer than any proof is not handed on, so a caller cannot make the
+// pairing service hash whatever it sends.
+func TestAnOversizedProofIsNotHeard(t *testing.T) {
 	t.Parallel()
 
 	driver := NewDriver(ModeToken, 4, 0, "", nil)
 
-	var at netip.Addr
+	heard := "unset"
 
-	driver.HearRegistrations(func(_ context.Context, _ admission.Registration, from netip.Addr) { at = from })
+	driver.HearRegistrations(func(_ context.Context, _ admission.Registration, proof string) { heard = proof })
 
 	request := httptest.NewRequest(http.MethodPost, registerPath,
-		strings.NewReader(`{"sn":"SN","fingerprint":"FINGERPRINT-FORWARDED"}`))
-	request.RemoteAddr = "192.168.1.77:40000"
-	request.Header.Set("X-Forwarded-For", "192.168.1.20")
-	request.Header.Set("X-Real-IP", "192.168.1.20")
+		strings.NewReader(`{"sn":"SN","fingerprint":"FINGERPRINT-LONG"}`))
+	request.Header.Set(pairingProofHeader, strings.Repeat("a", 65))
 
 	driver.handleBeginRegistration(httptest.NewRecorder(), request)
 
-	if at != netip.MustParseAddr("192.168.1.77") {
-		t.Fatalf("heard the registration from %s, want the connection's 192.168.1.77", at)
+	if heard != "" {
+		t.Fatalf("heard the proof %q, want none", heard)
 	}
 }

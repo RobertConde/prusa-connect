@@ -80,9 +80,9 @@ type PrinterPairings interface {
 // PrinterPairingConnect is this server's address as the printer stores it.
 type PrinterPairingConnect struct {
 	//nolint:lll // the huma tag is one field's whole contract and does not wrap.
-	Host string `json:"host" doc:"The host name or IPv4 address the printer dials this server at. A printer stores at most 20 characters of it, or 35 for a name ending in prusa3d.com, so a longer name is refused by the printer." minLength:"1" maxLength:"35" example:"192.168.1.50"`
-	Port int    `json:"port" doc:"The port the printer dials."                                                                                                                                                                                                    example:"8080"         minimum:"1" maximum:"65535"`
-	TLS  bool   `json:"tls"  doc:"Whether the printer dials with TLS."`
+	Host string `json:"host" doc:"The host name or IPv4 address the printer dials this server at: at most 20 letters, digits, dots and hyphens. With TLS it must be a DNS name in this server's certificate, an address too, because the printer matches DNS names only." minLength:"1" maxLength:"20" example:"192.168.1.50"`
+	Port int    `json:"port" doc:"The port the printer dials."                                                                                                                                                                                                                                         example:"8080"         minimum:"1" maximum:"65535"`
+	TLS  bool   `json:"tls"  doc:"Whether the printer dials with TLS. A server whose certificate is signed by its own authority sends that authority with the pairing, and the printer trusts it once the person accepts."`
 }
 
 // PrinterPairingRequest is what a person asks for.
@@ -90,18 +90,20 @@ type PrinterPairingRequest struct {
 	//nolint:lll // the huma tag is one field's whole contract and does not wrap.
 	Printer string                `json:"printer"        doc:"The printer's address on the local network: a host name or an IP address, with an optional port. The port is 80 when none is given." minLength:"1" maxLength:"255" example:"192.168.1.20"`
 	Connect PrinterPairingConnect `json:"connect"        doc:"This server's address, which the printer stores when the person at it accepts."`
-	Name    string                `json:"name,omitempty" doc:"A name the printer shows beside the question, at most 20 bytes."                                                                                   maxLength:"20"`
+	Name    string                `json:"name,omitempty" doc:"A name the printer shows beside the question, at most 20 bytes of printable ASCII."                                                                maxLength:"20"`
 }
 
 // PrinterPairing is one pairing, as the person who started it reads it.
 type PrinterPairing struct {
 	ID string `json:"id" doc:"The pairing's id on this server, which every other operation on it takes."`
 	//nolint:lll // the huma tag is one field's whole contract and does not wrap.
-	Code    string                `json:"code"    doc:"The code the printer shows. Show it to the person, who checks it matches the printer's screen before accepting." example:"K7QX-29FM"`
-	Printer string                `json:"printer" doc:"The address the pairing was sent to, as host:port."`
-	Connect PrinterPairingConnect `json:"connect" doc:"The server address the printer was given."`
+	Code    string                `json:"code,omitempty" doc:"The six digits this server and the printer both compute from their key exchange, present once the state is waiting. Show it to the person, who checks the printer shows the same before pressing Yes there." example:"629603"`
+	Printer string                `json:"printer"        doc:"The address the pairing was sent to, as host:port."`
+	Connect PrinterPairingConnect `json:"connect"        doc:"The server address the printer was given."`
 	//nolint:lll // the huma tag is one field's whole contract and does not wrap.
-	State     string    `json:"state"      doc:"waiting while the question is on the printer's screen. approved once the person accepted, while the printer registers. admitted once the registration was approved. refused, expired and withdrawn end the pairing." enum:"waiting,approved,admitted,refused,expired,withdrawn"`
+	TrustsAuthority bool `json:"trusts_authority" doc:"Whether the printer was sent this server's own authority, which it installs as its Prusa Connect certificate when the person accepts."`
+	//nolint:lll // the huma tag is one field's whole contract and does not wrap.
+	State     string    `json:"state"      doc:"preparing during the key exchange, before there is a code. waiting while the code and the question are on the printer's screen. approved once the person accepted, while the printer registers. admitted once the registration was approved. refused, expired, withdrawn, tampered and failed end the pairing. tampered is an exchange somebody between this server and the printer changed, and shows no code. failed is a printer that answered the exchange in a way it does not have." enum:"preparing,waiting,approved,admitted,refused,expired,withdrawn,tampered,failed"`
 	StartedAt time.Time `json:"started_at" doc:"When the pairing was sent."`
 	//nolint:lll // the huma tag is one field's whole contract and does not wrap.
 	Until *time.Time `json:"until,omitempty" doc:"When the pairing stops waiting for the current step: for the person while waiting, for the printer's registration once approved. Absent once the pairing ended."`
@@ -211,8 +213,9 @@ var (
 	printerPairingConnect = fault.Register(fault.DomainPrinter(), "PAIRING_SERVER_ADDRESS",
 		http.StatusUnprocessableEntity, fault.Document(
 			"The printer cannot use the server address in the request",
-			"Give an address the printer reaches this server at: not localhost, at most 35 characters, "+
-				"and a port between 1 and 65535.",
+			"Give an address the printer reaches this server at: not localhost, at most 20 letters, "+
+				"digits, dots and hyphens, and a port between 1 and 65535. A name is at most 20 bytes of "+
+				"printable ASCII.",
 			fault.RetryNever,
 			fault.ShowDetail,
 		))
@@ -243,11 +246,13 @@ func registerStartPrinterPairing(api huma.API, cfg Config) {
 		Method:      http.MethodPost,
 		Path:        printerPairingsPath,
 		Summary:     "Ask a printer on the local network to pair",
-		Description: "This server sends a pairing request to the printer's local API, and the printer " +
-			"shows a question with the code from the answer. When the person at the printer accepts, " +
-			"the printer stores the server address from the request and registers with this server. " +
-			"That registration is approved with no second step, and the pairing's state becomes " +
-			"admitted.\n" +
+		Description: "This server runs the printer's PrusaPair1 pairing with it over the printer's local " +
+			"API: a key exchange, after which this server and the printer both show the same six-digit " +
+			"code. Read the pairing until its state is waiting and show its code to the person, who " +
+			"checks the printer shows the same and presses Yes there. The printer then stores the " +
+			"server address from the request, and the authority when one was sent, and registers with " +
+			"this server with a proof from the key exchange. That registration is approved with no " +
+			"second step, and the pairing's state becomes admitted.\n" +
 			"\n" +
 			"This server sends the request, and not the browser, because the printer is on this " +
 			"server's network. Only private, link-local and shared addresses are dialled. Firmware " +
@@ -282,10 +287,10 @@ func registerGetPrinterPairing(api huma.API, cfg Config) {
 		Method:      http.MethodGet,
 		Path:        printerPairingPath,
 		Summary:     "Read where one printer pairing stands",
-		Description: "The state of the pairing and, once the printer's registration was approved, the " +
-			"device it became. This server asks the printer about the question once a second, so " +
-			"reading this more often learns nothing new. A pairing that ended stays readable for ten " +
-			"minutes. It takes admit_device on the driver resource kind.",
+		Description: "The state of the pairing, its code once both sides have it, and, once the " +
+			"printer's registration was approved, the device it became. This server asks the printer " +
+			"twice a second, so reading this more often learns nothing new. A pairing that ended stays " +
+			"readable for ten minutes. It takes admit_device on the driver resource kind.",
 		Tags:   []string{"registrations"},
 		Errors: append([]int{http.StatusNotFound}, printerPairingErrors...),
 	}, func(ctx context.Context, in *printerPairingInput) (*printerPairingOutput, error) {
@@ -312,7 +317,7 @@ func registerCancelPrinterPairing(api huma.API, cfg Config) {
 		Method:      http.MethodDelete,
 		Path:        printerPairingPath,
 		Summary:     "Withdraw one printer pairing",
-		Description: "Takes the question off the printer's screen while it is still there. A printer " +
+		Description: "Ends the pairing on the printer while the printer still runs it. A printer " +
 			"that already accepted keeps the server address it stored, and its registration waits " +
 			"for a person on the registrations surface. A pairing that already ended is answered " +
 			"as it ended. It takes admit_device on the driver resource kind.",

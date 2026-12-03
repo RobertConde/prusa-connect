@@ -1,7 +1,7 @@
 // One pairing at the printer's own screen, read through the SDK.
 //
-// The server polls the printer once a second, so this store reads the
-// server's answer at the same pace while the pairing waits, and stops once it
+// The server polls the printer twice a second, so this store reads the
+// server's answer at the same pace while the pairing runs, and stops once it
 // ended. The printer joining is not read here: the registration events the
 // add-printer page already follows carry the approval and the arrival.
 import { ApiError, type components, type PrusaConnect } from '@prusa/connect';
@@ -32,16 +32,17 @@ const browserTimer: PollTimer = {
   },
 };
 
-const POLL_MS = 1000;
+const POLL_MS = 500;
 
 const viewOf = (row: PrinterPairing): PrinterPairingView => ({
-  code: row.code,
+  code: row.code ?? '',
   printer: row.printer,
   state: row.state,
+  trustsAuthority: row.trusts_authority,
 });
 
 const open = (state: PairingState): boolean =>
-  state === 'waiting' || state === 'approved';
+  state === 'preparing' || state === 'waiting' || state === 'approved';
 
 export class PrinterPairingStore {
   readonly #client: PrinterPairingClient;

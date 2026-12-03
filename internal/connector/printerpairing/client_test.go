@@ -1,9 +1,11 @@
 package printerpairing_test
 
 import (
+	"crypto/ecdh"
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"net/netip"
-	"strings"
 	"testing"
 	"time"
 
@@ -27,50 +29,118 @@ func printerAt(t *testing.T, fake *printerpairingtest.Printer) printerpairing.Pr
 func request(t *testing.T) printerpairing.Request {
 	t.Helper()
 
-	code, err := printerpairing.NewCode()
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
 	require.NoError(t, err)
 
 	return printerpairing.Request{
-		Code:    code,
-		Name:    "Workshop",
-		Connect: printerpairing.Connect{Host: "192.168.1.50", Port: 8080},
+		Name:      "Workshop",
+		Connect:   printerpairing.Connect{Host: "192.168.1.50", Port: 8080},
+		PublicKey: key.PublicKey().Bytes(),
 	}
 }
 
-func TestAPrinterAsksThePersonAndSaysYesOnce(t *testing.T) {
+func TestAPrinterKeysConfirmsAndSaysYes(t *testing.T) {
 	t.Parallel()
 
 	fake := printerpairingtest.New(t)
 	client := printerpairing.NewClient(anyAddress)
+	printer := printerAt(t, fake)
 	asked := request(t)
 
-	reached, err := client.Start(t.Context(), printerAt(t, fake), asked)
+	id, err := client.Start(t.Context(), printer, asked)
 	require.NoError(t, err)
-	require.Equal(t, netip.MustParseAddr("127.0.0.1"), reached,
-		"the address the request reached is what the printer's registration is matched against")
+	require.NotEmpty(t, id)
 
 	sent := fake.Requests()
 	require.Len(t, sent, 1)
 	require.Equal(t, "Prusa Connect", sent[0].Client)
-	require.Equal(t, asked.Code, sent[0].Code)
 	require.Equal(t, "192.168.1.50", sent[0].Connect.Host)
 	require.Equal(t, 8080, sent[0].Connect.Port)
-	require.NotEmpty(t, sent[0].APIKey,
-		"firmware without pairing answers a request with no key with a digest challenge")
+	require.Empty(t, sent[0].Connect.CA, "no authority was asked to be trusted")
 
-	state, err := client.Poll(t.Context(), printerAt(t, fake), asked.Code)
+	poll, err := client.Poll(t.Context(), printer, id)
 	require.NoError(t, err)
-	require.Equal(t, printerpairing.Waiting, state)
+	require.Equal(t, printerpairing.Preparing, poll.Phase)
 
-	fake.Accept()
-
-	state, err = client.Poll(t.Context(), printerAt(t, fake), asked.Code)
+	poll, err = client.Poll(t.Context(), printer, id)
 	require.NoError(t, err)
-	require.Equal(t, printerpairing.Approved, state)
+	require.Equal(t, printerpairing.Keyed, poll.Phase)
+	require.Len(t, poll.PublicKey, 65)
+	require.Len(t, poll.Commit, 32)
 
-	state, err = client.Poll(t.Context(), printerAt(t, fake), asked.Code)
+	require.NoError(t, client.SendNonce(t.Context(), printer, id, make([]byte, 16)))
+
+	poll, err = client.Poll(t.Context(), printer, id)
 	require.NoError(t, err)
-	require.Equal(t, printerpairing.Unknown, state, "the printer answers an approval once")
+	require.Equal(t, printerpairing.Confirming, poll.Phase)
+	require.Len(t, poll.Nonce, 16)
+	require.True(t, fake.Showing())
+
+	_, accepted := fake.Accept()
+	require.True(t, accepted)
+
+	poll, err = client.Poll(t.Context(), printer, id)
+	require.NoError(t, err)
+	require.Equal(t, printerpairing.Approved, poll.Phase)
+}
+
+func TestAnAuthorityGoesBeforeTheNonce(t *testing.T) {
+	t.Parallel()
+
+	fake := printerpairingtest.New(t)
+	client := printerpairing.NewClient(anyAddress)
+	printer := printerAt(t, fake)
+
+	der := []byte("an authority certificate")
+	sum := sha256.Sum256(der)
+
+	asked := request(t)
+	asked.Connect.TLS = true
+	asked.CA = sum[:]
+
+	id, err := client.Start(t.Context(), printer, asked)
+	require.NoError(t, err)
+	require.NotEmpty(t, fake.Requests()[0].Connect.CA)
+
+	for range 2 {
+		_, err = client.Poll(t.Context(), printer, id)
+		require.NoError(t, err)
+	}
+
+	require.ErrorIs(t, client.SendNonce(t.Context(), printer, id, make([]byte, 16)), printerpairing.ErrUnexpected,
+		"the printer takes no nonce before the certificate")
+
+	require.NoError(t, client.UploadAuthority(t.Context(), printer, id, der))
+	require.NoError(t, client.SendNonce(t.Context(), printer, id, make([]byte, 16)))
+}
+
+func TestAnAuthorityOtherThanTheHashIsTampering(t *testing.T) {
+	t.Parallel()
+
+	fake := printerpairingtest.New(t)
+	client := printerpairing.NewClient(anyAddress)
+	printer := printerAt(t, fake)
+
+	sum := sha256.Sum256([]byte("the one named"))
+
+	asked := request(t)
+	asked.Connect.TLS = true
+	asked.CA = sum[:]
+
+	id, err := client.Start(t.Context(), printer, asked)
+	require.NoError(t, err)
+
+	for range 2 {
+		_, err = client.Poll(t.Context(), printer, id)
+		require.NoError(t, err)
+	}
+
+	require.ErrorIs(
+		t,
+		client.UploadAuthority(t.Context(), printer, id, []byte("another one")),
+		printerpairing.ErrTampered,
+	)
+	require.False(t, fake.Open(), "the printer dropped the pairing")
 }
 
 func TestAPersonWhoCancelsIsARefusal(t *testing.T) {
@@ -78,35 +148,41 @@ func TestAPersonWhoCancelsIsARefusal(t *testing.T) {
 
 	fake := printerpairingtest.New(t)
 	client := printerpairing.NewClient(anyAddress)
-	asked := request(t)
+	printer := printerAt(t, fake)
 
-	_, err := client.Start(t.Context(), printerAt(t, fake), asked)
+	id, err := client.Start(t.Context(), printer, request(t))
 	require.NoError(t, err)
+
+	for range 2 {
+		_, err = client.Poll(t.Context(), printer, id)
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, client.SendNonce(t.Context(), printer, id, make([]byte, 16)))
 
 	fake.Cancel()
 
-	state, err := client.Poll(t.Context(), printerAt(t, fake), asked.Code)
+	poll, err := client.Poll(t.Context(), printer, id)
 	require.NoError(t, err)
-	require.Equal(t, printerpairing.Refused, state)
+	require.Equal(t, printerpairing.Refused, poll.Phase)
 }
 
-func TestAWithdrawalTakesTheQuestionOffTheScreen(t *testing.T) {
+func TestAWithdrawalEndsThePairingOnThePrinter(t *testing.T) {
 	t.Parallel()
 
 	fake := printerpairingtest.New(t)
 	client := printerpairing.NewClient(anyAddress)
-	asked := request(t)
+	printer := printerAt(t, fake)
 
-	_, err := client.Start(t.Context(), printerAt(t, fake), asked)
+	id, err := client.Start(t.Context(), printer, request(t))
 	require.NoError(t, err)
-	require.True(t, fake.Showing())
+	require.True(t, fake.Open())
 
-	require.NoError(t, client.Withdraw(t.Context(), printerAt(t, fake), asked.Code))
-	require.False(t, fake.Showing())
-	require.Equal(t, []string{asked.Code}, fake.Withdrawn())
+	require.NoError(t, client.Withdraw(t.Context(), printer, id))
+	require.False(t, fake.Open())
+	require.Equal(t, []string{id}, fake.Withdrawn())
 
-	require.NoError(t, client.Withdraw(t.Context(), printerAt(t, fake), asked.Code),
-		"a question already gone is gone either way")
+	require.NoError(t, client.Withdraw(t.Context(), printer, id), "a pairing already gone is gone either way")
 }
 
 func TestEveryRefusalThePrinterGivesIsNamed(t *testing.T) {
@@ -135,8 +211,8 @@ func TestEveryRefusalThePrinterGivesIsNamed(t *testing.T) {
 			want:   printerpairing.ErrInvalid,
 		},
 		{
-			name:   "a code in the wrong shape",
-			change: func(r *printerpairing.Request) { r.Code = "ABCDEFGH" },
+			name:   "a key that is not a point",
+			change: func(r *printerpairing.Request) { r.PublicKey = make([]byte, 65) },
 			want:   printerpairing.ErrInvalid,
 		},
 	}
@@ -248,33 +324,4 @@ func TestAPrinterAddressIsAHostAndAPort(t *testing.T) {
 		require.NoError(t, err, tc.typed)
 		require.Equal(t, tc.want, printer.String())
 	}
-}
-
-func TestACodeIsOneTheFirmwareTakes(t *testing.T) {
-	t.Parallel()
-
-	// The firmware's own alphabet, from lib/WUI/link_content/pairing.cpp.
-	const firmware = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-
-	seen := map[string]bool{}
-
-	for range 200 {
-		code, err := printerpairing.NewCode()
-		require.NoError(t, err)
-		require.Len(t, code, 9)
-		require.Equal(t, byte('-'), code[4])
-
-		for i, c := range code {
-			if i == 4 {
-				continue
-			}
-
-			require.True(t, strings.ContainsRune(firmware, c), "%q is not in the firmware's alphabet", c)
-			require.False(t, strings.ContainsRune("01OIL", c), "%q reads as another character", c)
-		}
-
-		seen[code] = true
-	}
-
-	require.Len(t, seen, 200, "two of two hundred codes were equal")
 }

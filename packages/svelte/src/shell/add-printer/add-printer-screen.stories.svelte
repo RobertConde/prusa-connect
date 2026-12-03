@@ -208,6 +208,17 @@
 />
 
 <Story
+  name="Pairing – Agreeing On A Code"
+  args={{
+    ...ports,
+    connection,
+    onPair: () => undefined,
+    onCancelPairing: () => undefined,
+    pairing: { code: '', printer: '192.168.1.20:80', state: 'preparing' },
+  }}
+/>
+
+<Story
   name="Pairing – Waiting For Yes"
   args={{
     ...ports,
@@ -215,10 +226,37 @@
     onPair: () => undefined,
     onCancelPairing: () => undefined,
     pairing: {
-      code: 'K7QX-29FM',
+      code: '629603',
       printer: '192.168.1.20:80',
       state: 'waiting',
     },
+  }}
+/>
+
+<Story
+  name="Pairing – Waiting For Yes, Own Certificate"
+  args={{
+    ...ports,
+    connection,
+    onPair: () => undefined,
+    onCancelPairing: () => undefined,
+    pairing: {
+      code: '629603',
+      printer: '192.168.1.20:80',
+      state: 'waiting',
+      trustsAuthority: true,
+    },
+  }}
+/>
+
+<Story
+  name="Pairing – Someone In Between"
+  args={{
+    ...ports,
+    connection,
+    onPair: () => undefined,
+    onPairAgain: () => undefined,
+    pairing: { code: '', printer: '192.168.1.20:80', state: 'tampered' },
   }}
 />
 
@@ -229,7 +267,7 @@
     connection,
     onPair: () => undefined,
     pairing: {
-      code: 'K7QX-29FM',
+      code: '629603',
       printer: '192.168.1.20:80',
       state: 'approved',
     },
@@ -244,7 +282,7 @@
     onPair: () => undefined,
     onPairAgain: () => undefined,
     pairing: {
-      code: 'K7QX-29FM',
+      code: '629603',
       printer: '192.168.1.20:80',
       state: 'refused',
     },
@@ -259,7 +297,7 @@
     onPair: () => undefined,
     onPairAgain: () => undefined,
     pairing: {
-      code: 'K7QX-29FM',
+      code: '629603',
       printer: '192.168.1.20:80',
       state: 'expired',
     },

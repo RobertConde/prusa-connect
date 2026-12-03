@@ -210,7 +210,7 @@
   "error.core.printer/PAIRING_REFUSED": "The printer refused the pairing request",
   "error.core.printer/PAIRING_REFUSED.action": "The detail says which value the printer refused. A server address longer than the printer stores is the usual cause: use the IP address instead of a long name.",
   "error.core.printer/PAIRING_SERVER_ADDRESS": "The printer cannot use the server address in the request",
-  "error.core.printer/PAIRING_SERVER_ADDRESS.action": "Give an address the printer reaches this server at: not localhost, at most 35 characters, and a port between 1 and 65535.",
+  "error.core.printer/PAIRING_SERVER_ADDRESS.action": "Give an address the printer reaches this server at: not localhost, at most 20 letters, digits, dots and hyphens, and a port between 1 and 65535. A name is at most 20 bytes of printable ASCII.",
   "error.core.printer/PAIRING_UNREACHABLE": "This server got no answer from the printer",
   "error.core.printer/PAIRING_UNREACHABLE.action": "Check the printer's address on its network screen, and that the printer and this server are on the same network.",
   "error.core.printer/PAIRING_UNSUPPORTED": "The printer's firmware cannot pair",

@@ -47,7 +47,8 @@ func newPairingRig(t *testing.T) pairingRig {
 	t.Cleanup(server.Close)
 
 	admissions := newRegistrations(built.admissions, plane)
-	service := newPrinterPairings(admissions, built.admissions, discard(), func(netip.Addr) bool { return true })
+	service := newPrinterPairings(admissions, built.admissions, discard(),
+		Options{pairingPermit: func(netip.Addr) bool { return true }}, config.Frontend{})
 	t.Cleanup(service.Close)
 
 	return pairingRig{wire: server, admissions: admissions, pairings: printerPairings{service: service}}
@@ -55,13 +56,17 @@ func newPairingRig(t *testing.T) pairingRig {
 
 // register is the printer's own registration, the first step of the xBuddy
 // handshake. It returns the code the printer was given.
-func (r pairingRig) register(t *testing.T, fingerprint string) string {
+func (r pairingRig) register(t *testing.T, fingerprint, proof string) string {
 	t.Helper()
 
 	request, err := http.NewRequestWithContext(context.WithoutCancel(t.Context()), http.MethodPost,
 		r.wire.URL+"/p/register", strings.NewReader(
 			`{"sn":"SN-PAIRED","fingerprint":"`+fingerprint+`","printer_type":"1.4.0","firmware":"6.5.0"}`))
 	require.NoError(t, err)
+
+	if proof != "" {
+		request.Header.Set("Pairing-Proof", proof)
+	}
 
 	response, err := r.wire.Client().Do(request)
 	require.NoError(t, err)
@@ -88,8 +93,9 @@ func (r pairingRig) token(t *testing.T, code string) string {
 
 // TestAPrinterPairedAtItsScreenJoinsWithNoSecondStep is the whole journey
 // against a fake printer: the server asks it to pair, the person presses yes,
-// the printer registers over the xBuddy wire, and the registration is
-// approved by the pairing in a mode where every other one waits for a person.
+// the printer registers over the xBuddy wire with its proof, and the
+// registration is approved by the pairing in a mode where every other one
+// waits for a person.
 func TestAPrinterPairedAtItsScreenJoinsWithNoSecondStep(t *testing.T) {
 	t.Parallel()
 
@@ -98,8 +104,10 @@ func TestAPrinterPairedAtItsScreenJoinsWithNoSecondStep(t *testing.T) {
 
 	registered := make(chan string, 1)
 
-	printer.OnApprove(func(printerpairingtest.Request) {
-		registered <- rig.register(t, "FINGERPRINT-OF-A-PAIRED-PRINTER-0123456789ABCDEF")
+	const fingerprint = "FINGERPRINT-OF-A-PAIRED-PRINTER-0123456789ABCDEF"
+
+	printer.OnApprove(func(approval printerpairingtest.Approval) {
+		registered <- rig.register(t, fingerprint, approval.Proof(fingerprint))
 	})
 
 	started, err := rig.pairings.Start(t.Context(), httpapi.PrinterPairingRequest{
@@ -107,11 +115,17 @@ func TestAPrinterPairedAtItsScreenJoinsWithNoSecondStep(t *testing.T) {
 		Connect: httpapi.PrinterPairingConnect{Host: "192.168.1.50", Port: 8080},
 	})
 	require.NoError(t, err)
-	require.Equal(t, "waiting", started.State)
+	require.Equal(t, "preparing", started.State)
 	require.Len(t, printer.Requests(), 1)
-	require.Equal(t, started.Code, printer.Requests()[0].Code)
 
-	printer.Accept()
+	require.Eventually(t, func() bool {
+		read, readErr := rig.pairings.Get(t.Context(), started.ID)
+
+		return readErr == nil && read.State == "waiting" && read.Code == printer.Code()
+	}, 10*time.Second, 20*time.Millisecond, "this server and the printer show different codes")
+
+	_, accepted := printer.Accept()
+	require.True(t, accepted)
 
 	code := <-registered
 
@@ -136,8 +150,8 @@ func TestAPrinterPairedAtItsScreenJoinsWithNoSecondStep(t *testing.T) {
 }
 
 // TestARegistrationNoPairingLedToWaitsForAPerson holds the refusal half: in
-// the mode that asks a person, a printer that registers with no pairing open
-// for its address is never approved by the pairing service.
+// the mode that asks a person, a printer that registers with no proof a
+// pairing gave is never approved by the pairing service.
 func TestARegistrationNoPairingLedToWaitsForAPerson(t *testing.T) {
 	t.Parallel()
 
@@ -150,6 +164,8 @@ func TestARegistrationNoPairingLedToWaitsForAPerson(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	require.Eventually(t, printer.Showing, 10*time.Second, 20*time.Millisecond)
+
 	// The person cancels, and the printer registers anyway, as one already
 	// pointed at this server does when somebody chooses Add Printer to
 	// Connect in its menu.
@@ -161,7 +177,7 @@ func TestARegistrationNoPairingLedToWaitsForAPerson(t *testing.T) {
 		return readErr == nil && read.State == "refused"
 	}, 10*time.Second, 20*time.Millisecond)
 
-	code := rig.register(t, "FINGERPRINT-OF-A-PRINTER-NOBODY-PAIRED-0123456789")
+	code := rig.register(t, "FINGERPRINT-OF-A-PRINTER-NOBODY-PAIRED-0123456789", strings.Repeat("0", 64))
 
 	require.Empty(t, rig.token(t, code), "a registration no pairing led to was approved")
 

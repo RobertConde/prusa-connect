@@ -23,7 +23,7 @@
     Switch,
   } from '../../primitives';
   import PairPicker from './pair-picker.svelte';
-  import { pairingAddress, storedHostFits } from './presentation';
+  import { pairingAddress, pairingHostFits } from './presentation';
   import type { AutoConnect, NearbyCandidate, PairingRequest } from './types';
 
   let {
@@ -56,7 +56,7 @@
     Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535,
   );
   const own = $derived(isOwnAddress(host));
-  const tooLong = $derived(!storedHostFits(host.trim()));
+  const tooLong = $derived(host.trim() !== '' && !pairingHostFits(host.trim()));
   const serverReady = $derived(host.trim() !== '' && portValid && !own);
   const ready = $derived(printer.trim() !== '' && serverReady);
 

@@ -34,7 +34,7 @@ puts nothing here, because nothing waits.
 | turn one away, or take back a credential already issued | [`reject-registration`](#reject-registration) |
 | ask a printer on the local network to pair, so a person adds it by pressing yes on its screen | [`start-printer-pairing`](#start-printer-pairing) |
 | follow that pairing until the printer has joined | [`get-printer-pairing`](#get-printer-pairing) |
-| take the question off the printer's screen | [`cancel-printer-pairing`](#cancel-printer-pairing) |
+| end that pairing, and take the question off the printer's screen | [`cancel-printer-pairing`](#cancel-printer-pairing) |
 
 A page adding a printer does not have to ask this listing on a timer. The
 three registration events on
@@ -45,14 +45,15 @@ away. The origin is the connector instance, and the approved frame carries
 the device id, so a page follows a machine from the code to its device page
 without asking again.
 
-A printer pairing is the other way in. This server sends a pairing request to
-the printer's local API, and the printer shows a code and a question. When the
-person at the printer presses yes, the printer stores this server's address and
-registers. That registration is approved with no code to type, because it
-comes from the address the pairing reached, within two minutes of the yes.
-[ADR-20261126-qca](../../../../../decisions/20261126-qca-a-printer-paired-at-its-screen-is-approved-by-its-address.md)
-holds the rules. A server behind a proxy for the printer wire sees another
-address, so there the registration waits here for a person.
+A printer pairing is the other way in. This server runs the printer's
+PrusaPair1 pairing with its local API: a key exchange, after which this server
+and the printer both show the same six digits. The person compares them and
+presses yes on the printer. The printer stores this server's address, and its
+own authority when the server has one, and registers. That registration carries a
+proof only the two ends of the key exchange can compute. So it is approved
+with no code to type, within two minutes of the yes.
+[ADR-20261126-qca](../../../../../decisions/20261126-qca-a-printer-paired-at-its-screen-is-approved-by-a-proof-from-the-pairing.md)
+holds the rules.
 
 Rejecting is not permanent. It forgets the code and every credential behind
 it, so an approved printer stops being accepted, but the printer registers
@@ -112,7 +113,7 @@ The server answers `200`:
 
 `DELETE /api/v1/printer-pairings/{pairing_id}`. Withdraw one printer pairing.
 
-Takes the question off the printer's screen while it is still there. A printer that already accepted keeps the server address it stored, and its registration waits for a person on the registrations surface. A pairing that already ended is answered as it ended. It takes admit_device on the driver resource kind.
+Ends the pairing on the printer while the printer still runs it. A printer that already accepted keeps the server address it stored, and its registration waits for a person on the registrations surface. A pairing that already ended is answered as it ended. It takes admit_device on the driver resource kind.
 
 | parameter | in | type | required | description |
 |---|---|---|---|---|
@@ -149,7 +150,8 @@ The server answers `200`:
   "id": "4f2a9c1e7b3d4a6f8e0c2b5d7a9f1e3c",
   "printer": "192.168.1.20:80",
   "started_at": "2026-11-26T10:00:00Z",
-  "state": "withdrawn"
+  "state": "withdrawn",
+  "trusts_authority": false
 }
 ```
 
@@ -170,7 +172,7 @@ This operation has no sample: one DER certificate. A worked example of binary by
 
 `GET /api/v1/printer-pairings/{pairing_id}`. Read where one printer pairing stands.
 
-The state of the pairing and, once the printer's registration was approved, the device it became. This server asks the printer about the question once a second, so reading this more often learns nothing new. A pairing that ended stays readable for ten minutes. It takes admit_device on the driver resource kind.
+The state of the pairing, its code once both sides have it, and, once the printer's registration was approved, the device it became. This server asks the printer twice a second, so reading this more often learns nothing new. A pairing that ended stays readable for ten minutes. It takes admit_device on the driver resource kind.
 
 | parameter | in | type | required | description |
 |---|---|---|---|---|
@@ -214,7 +216,8 @@ The server answers `200`:
     "serial": "8221-1234567"
   },
   "started_at": "2026-11-26T10:00:00Z",
-  "state": "admitted"
+  "state": "admitted",
+  "trusts_authority": false
 }
 ```
 
@@ -287,7 +290,7 @@ This operation has no sample: 204, for the same reason the resource delete is.
 
 `POST /api/v1/printer-pairings`. Ask a printer on the local network to pair.
 
-This server sends a pairing request to the printer's local API, and the printer shows a question with the code from the answer. When the person at the printer accepts, the printer stores the server address from the request and registers with this server. That registration is approved with no second step, and the pairing's state becomes admitted.
+This server runs the printer's PrusaPair1 pairing with it over the printer's local API: a key exchange, after which this server and the printer both show the same six-digit code. Read the pairing until its state is waiting and show its code to the person, who checks the printer shows the same and presses Yes there. The printer then stores the server address from the request, and the authority when one was sent, and registers with this server with a proof from the key exchange. That registration is approved with no second step, and the pairing's state becomes admitted.
 
 This server sends the request, and not the browser, because the printer is on this server's network. Only private, link-local and shared addresses are dialled. Firmware without pairing answers PAIRING_UNSUPPORTED: add that printer with a settings file. It takes admit_device on the driver resource kind.
 
@@ -339,6 +342,7 @@ The server answers `201`:
   "printer": "192.168.1.20:80",
   "started_at": "2026-11-26T10:00:00Z",
   "state": "waiting",
+  "trusts_authority": false,
   "until": "2026-11-26T10:01:15Z"
 }
 ```

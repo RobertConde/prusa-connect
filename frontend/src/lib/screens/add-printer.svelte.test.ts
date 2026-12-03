@@ -378,7 +378,8 @@ describe('the add-printer page', () => {
       const fetcher = await openWith({
         [START]: json(201, {
           id: 'p1',
-          code: 'K7QX-29FM',
+          code: '629603',
+          trusts_authority: false,
           printer: '192.168.1.20:80',
           connect: { host: '192.168.1.50', port: 8080, tls: false },
           state: 'waiting',
@@ -386,7 +387,8 @@ describe('the add-printer page', () => {
         }),
         'GET /api/v1/printer-pairings/p1': json(200, {
           id: 'p1',
-          code: 'K7QX-29FM',
+          code: '629603',
+          trusts_authority: false,
           printer: '192.168.1.20:80',
           connect: { host: '192.168.1.50', port: 8080, tls: false },
           state: 'waiting',
@@ -397,7 +399,7 @@ describe('the add-printer page', () => {
       await page.getByLabelText('Printer address').fill('192.168.1.20');
       await page.getByRole('button', { name: 'Ask the printer' }).click();
 
-      await expect.element(page.getByText('K7QX-29FM')).toBeInTheDocument();
+      await expect.element(page.getByText('629 603')).toBeInTheDocument();
 
       const sent = fetcher.calls.find(
         (call) => `${call.method} ${call.path}` === START,
@@ -441,7 +443,8 @@ describe('the add-printer page', () => {
         }),
         [START]: json(201, {
           id: 'p1',
-          code: 'K7QX-29FM',
+          code: '629603',
+          trusts_authority: false,
           printer: '192.168.1.30:80',
           connect: { host: '192.168.1.50', port: 8080, tls: false },
           state: 'waiting',
@@ -457,7 +460,7 @@ describe('the add-printer page', () => {
 
       await page.getByRole('button', { name: 'Pair', exact: true }).click();
 
-      await expect.element(page.getByText('K7QX-29FM')).toBeInTheDocument();
+      await expect.element(page.getByText('629 603')).toBeInTheDocument();
       const sent = fetcher.calls.find(
         (call) => `${call.method} ${call.path}` === START,
       );

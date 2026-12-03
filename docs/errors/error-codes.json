@@ -1223,7 +1223,7 @@
       "code": "core.printer/PAIRING_SERVER_ADDRESS",
       "status": 422,
       "summary": "The printer cannot use the server address in the request",
-      "action": "Give an address the printer reaches this server at: not localhost, at most 35 characters, and a port between 1 and 65535.",
+      "action": "Give an address the printer reaches this server at: not localhost, at most 20 letters, digits, dots and hyphens, and a port between 1 and 65535. A name is at most 20 bytes of printable ASCII.",
       "retryable": false,
       "redacted": false,
       "params": []

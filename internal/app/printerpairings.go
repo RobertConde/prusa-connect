@@ -5,20 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/netip"
 
+	"github.com/prusa3d/prusa-connect/internal/app/config"
 	"github.com/prusa3d/prusa-connect/internal/connector/printerpairing"
 	"github.com/prusa3d/prusa-connect/internal/kernel/admission"
 	"github.com/prusa3d/prusa-connect/internal/transport/http/httpapi"
 )
 
 // hearsRegistrations is the half of a driver that tells the host about every
-// registration with the address it came from. The xBuddy driver implements
+// registration with the Pairing-Proof it carried. The xBuddy driver implements
 // it, and a printer paired at its screen is approved through it
 // (ADR-20261126-qca). It is declared here because this is where it is
 // consumed.
 type hearsRegistrations interface {
-	HearRegistrations(hear func(ctx context.Context, registration admission.Registration, from netip.Addr))
+	HearRegistrations(hear func(ctx context.Context, registration admission.Registration, proof string))
 }
 
 // printerPairings is the printer pairing surface as the HTTP layer consumes
@@ -35,13 +35,16 @@ var _ httpapi.PrinterPairings = printerPairings{}
 // printer is bound to a device, owned by the person who paired it, and
 // announced on the event stream exactly as one a person approved by its code.
 // Every table that reports its registrations is handed to it, and a
-// registration from the address a pairing reached is approved
-// (ADR-20261126-qca). The caller closes it before the fleet.
+// registration whose proof a pairing gave is approved (ADR-20261126-qca). A
+// printer dialling with TLS is asked to trust the authority the add-printer
+// page offers as connect.der, when it offers one. The caller closes it before
+// the fleet.
 func newPrinterPairings(
-	admissions registrations, tables []admissionTable, logger *slog.Logger, permit func(netip.Addr) bool,
+	admissions registrations, tables []admissionTable, logger *slog.Logger, opts Options, frontend config.Frontend,
 ) *printerpairing.Service {
 	service := printerpairing.NewService(printerpairing.Options{
-		Client: printerpairing.NewClient(permit),
+		Client:    printerpairing.NewClient(opts.pairingPermit),
+		Authority: printerAuthority(frontend, opts.ConfigPath),
 		Admit: func(ctx context.Context, code, by string) (string, error) {
 			row, err := admissions.admit(ctx, code, by, by)
 
@@ -66,13 +69,14 @@ func hearPairings(tables []admissionTable, service *printerpairing.Service) {
 
 		connector := table.ref.String()
 
-		hears.HearRegistrations(func(ctx context.Context, registration admission.Registration, from netip.Addr) {
+		hears.HearRegistrations(func(ctx context.Context, registration admission.Registration, proof string) {
 			service.Arrived(ctx, printerpairing.Arrival{
-				Connector: connector,
-				Code:      registration.Code,
-				Serial:    registration.Serial,
-				Model:     registration.Model,
-				From:      from,
+				Connector:   connector,
+				Code:        registration.Code,
+				Fingerprint: registration.Fingerprint,
+				Serial:      registration.Serial,
+				Model:       registration.Model,
+				Proof:       proof,
 			})
 		})
 	}
@@ -122,8 +126,9 @@ func pairingRow(item printerpairing.Pairing) httpapi.PrinterPairing {
 		Connect: httpapi.PrinterPairingConnect{
 			Host: item.Connect.Host, Port: item.Connect.Port, TLS: item.Connect.TLS,
 		},
-		State:     string(item.State),
-		StartedAt: item.StartedAt.UTC(),
+		TrustsAuthority: item.TrustsAuthority,
+		State:           string(item.State),
+		StartedAt:       item.StartedAt.UTC(),
 	}
 
 	if !item.Until.IsZero() {

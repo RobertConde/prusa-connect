@@ -41,7 +41,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -562,35 +561,41 @@ func (d *Driver) UseApprovals(notify connectorapi.ApprovalNotice) {
 	d.registrar.notify = notify
 }
 
+// pairingProofHeader is the header a printer paired at its own screen sends
+// with its registration for two minutes after the yes:
+// hex(HMAC(connect_key, fingerprint)), where connect_key comes from the
+// PrusaPair1 key exchange.
+const pairingProofHeader = "Pairing-Proof"
+
+// maxPairingProof bounds what is read of the header: 64 hex digits.
+const maxPairingProof = 64
+
 // RegistrationHeard is told about a registration a printer made, with the
-// address the request came from. It runs before the printer is given its code,
-// so an approval it makes answers the printer's first poll.
-type RegistrationHeard func(ctx context.Context, registration admission.Registration, from netip.Addr)
+// Pairing-Proof it carried, empty when it carried none. It runs before the
+// printer is given its code, so an approval it makes answers the printer's
+// first poll.
+type RegistrationHeard func(ctx context.Context, registration admission.Registration, proof string)
 
 // HearRegistrations takes the function this driver calls for every
 // registration it issues a code for. The host uses it to approve a printer a
 // person just paired at its own screen (ADR-20261126-qca).
 func (d *Driver) HearRegistrations(
-	hear func(ctx context.Context, registration admission.Registration, from netip.Addr),
+	hear func(ctx context.Context, registration admission.Registration, proof string),
 ) {
 	heard := RegistrationHeard(hear)
 	d.heard.Store(&heard)
 }
 
 // tellHeard calls the RegistrationHeard the host gave, if it gave one.
-//
-// The address is the remote end of the connection and never a forwarded
-// header. A header is whatever the caller wrote, and the address is what a
-// pairing compares with the printer it reached.
 func (d *Driver) tellHeard(r *http.Request, code string, body registerRequest) {
 	hear := d.heard.Load()
 	if hear == nil {
 		return
 	}
 
-	from, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil {
-		return
+	proof := r.Header.Get(pairingProofHeader)
+	if len(proof) > maxPairingProof {
+		proof = ""
 	}
 
 	(*hear)(r.Context(), admission.Registration{
@@ -599,7 +604,7 @@ func (d *Driver) tellHeard(r *http.Request, code string, body registerRequest) {
 		Serial:      body.SerialNumber,
 		Model:       body.PrinterType,
 		Firmware:    body.Firmware,
-	}, from.Addr().Unmap())
+	}, proof)
 }
 
 var (

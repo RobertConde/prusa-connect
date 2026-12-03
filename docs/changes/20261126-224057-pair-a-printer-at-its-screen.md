@@ -1,5 +1,5 @@
 ### Added
 
-- `POST /api/v1/printer-pairings` asks a printer on the local network to pair, and the registration the printer makes after a person presses yes on it is approved with no second step. It needs Buddy firmware with the pairing endpoints of its local API, and older firmware is answered `core.printer/PAIRING_UNSUPPORTED`.
-- The Add a printer page can pair a printer at its own screen. You type the printer's address, check that the printer shows the same code, and press Yes on the printer. The page warns about a server address the printer cannot store, and a printer whose firmware cannot pair is told to use the settings file.
+- `POST /api/v1/printer-pairings` pairs a printer over the firmware's PrusaPair1 protocol, and approves its registration once a person compares the six-digit code and presses yes on it. A printer that connects with TLS also gets this server's own certificate authority, so it needs no `connect.der`.
+- The Add a printer page can pair a printer at its own screen. You type the printer's address, check that the printer shows the same six digits as the page, and press Yes on the printer. An exchange somebody tampered with shows no code and a warning instead.
 - The Add a printer page lists the printers heard on the local network that are not on this server yet, to pair one. A search narrows the list by name or IP address, and a printer that is not listed is added by its IP address.

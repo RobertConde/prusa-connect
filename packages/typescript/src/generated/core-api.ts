@@ -2268,7 +2268,7 @@ export interface paths {
         put?: never;
         /**
          * Ask a printer on the local network to pair
-         * @description This server sends a pairing request to the printer's local API, and the printer shows a question with the code from the answer. When the person at the printer accepts, the printer stores the server address from the request and registers with this server. That registration is approved with no second step, and the pairing's state becomes admitted.
+         * @description This server runs the printer's PrusaPair1 pairing with it over the printer's local API: a key exchange, after which this server and the printer both show the same six-digit code. Read the pairing until its state is waiting and show its code to the person, who checks the printer shows the same and presses Yes there. The printer then stores the server address from the request, and the authority when one was sent, and registers with this server with a proof from the key exchange. That registration is approved with no second step, and the pairing's state becomes admitted.
          *
          *     This server sends the request, and not the browser, because the printer is on this server's network. Only private, link-local and shared addresses are dialled. Firmware without pairing answers PAIRING_UNSUPPORTED: add that printer with a settings file. It takes admit_device on the driver resource kind.
          */
@@ -2288,14 +2288,14 @@ export interface paths {
         };
         /**
          * Read where one printer pairing stands
-         * @description The state of the pairing and, once the printer's registration was approved, the device it became. This server asks the printer about the question once a second, so reading this more often learns nothing new. A pairing that ended stays readable for ten minutes. It takes admit_device on the driver resource kind.
+         * @description The state of the pairing, its code once both sides have it, and, once the printer's registration was approved, the device it became. This server asks the printer twice a second, so reading this more often learns nothing new. A pairing that ended stays readable for ten minutes. It takes admit_device on the driver resource kind.
          */
         get: operations["get-printer-pairing"];
         put?: never;
         post?: never;
         /**
          * Withdraw one printer pairing
-         * @description Takes the question off the printer's screen while it is still there. A printer that already accepted keeps the server address it stored, and its registration waits for a person on the registrations surface. A pairing that already ended is answered as it ended. It takes admit_device on the driver resource kind.
+         * @description Ends the pairing on the printer while the printer still runs it. A printer that already accepted keeps the server address it stored, and its registration waits for a person on the registrations surface. A pairing that already ended is answered as it ended. It takes admit_device on the driver resource kind.
          */
         delete: operations["cancel-printer-pairing"];
         options?: never;
@@ -7073,10 +7073,10 @@ export interface components {
         };
         PrinterPairing: {
             /**
-             * @description The code the printer shows. Show it to the person, who checks it matches the printer's screen before accepting.
-             * @example K7QX-29FM
+             * @description The six digits this server and the printer both compute from their key exchange, present once the state is waiting. Show it to the person, who checks the printer shows the same before pressing Yes there.
+             * @example 629603
              */
-            code: string;
+            code?: string;
             /** @description The server address the printer was given. */
             connect: components["schemas"]["PrinterPairingConnect"];
             /** @description The pairing's id on this server, which every other operation on it takes. */
@@ -7091,10 +7091,12 @@ export interface components {
              */
             started_at: string;
             /**
-             * @description waiting while the question is on the printer's screen. approved once the person accepted, while the printer registers. admitted once the registration was approved. refused, expired and withdrawn end the pairing.
+             * @description preparing during the key exchange, before there is a code. waiting while the code and the question are on the printer's screen. approved once the person accepted, while the printer registers. admitted once the registration was approved. refused, expired, withdrawn, tampered and failed end the pairing. tampered is an exchange somebody between this server and the printer changed, and shows no code. failed is a printer that answered the exchange in a way it does not have.
              * @enum {string}
              */
-            state: "waiting" | "approved" | "admitted" | "refused" | "expired" | "withdrawn";
+            state: "preparing" | "waiting" | "approved" | "admitted" | "refused" | "expired" | "withdrawn" | "tampered" | "failed";
+            /** @description Whether the printer was sent this server's own authority, which it installs as its Prusa Connect certificate when the person accepts. */
+            trusts_authority: boolean;
             /**
              * Format: date-time
              * @description When the pairing stops waiting for the current step: for the person while waiting, for the printer's registration once approved. Absent once the pairing ended.
@@ -7103,7 +7105,7 @@ export interface components {
         };
         PrinterPairingConnect: {
             /**
-             * @description The host name or IPv4 address the printer dials this server at. A printer stores at most 20 characters of it, or 35 for a name ending in prusa3d.com, so a longer name is refused by the printer.
+             * @description The host name or IPv4 address the printer dials this server at: at most 20 letters, digits, dots and hyphens. With TLS it must be a DNS name in this server's certificate, an address too, because the printer matches DNS names only.
              * @example 192.168.1.50
              */
             host: string;
@@ -7113,13 +7115,13 @@ export interface components {
              * @example 8080
              */
             port: number;
-            /** @description Whether the printer dials with TLS. */
+            /** @description Whether the printer dials with TLS. A server whose certificate is signed by its own authority sends that authority with the pairing, and the printer trusts it once the person accepts. */
             tls: boolean;
         };
         PrinterPairingRequest: {
             /** @description This server's address, which the printer stores when the person at it accepts. */
             connect: components["schemas"]["PrinterPairingConnect"];
-            /** @description A name the printer shows beside the question, at most 20 bytes. */
+            /** @description A name the printer shows beside the question, at most 20 bytes of printable ASCII. */
             name?: string;
             /**
              * @description The printer's address on the local network: a host name or an IP address, with an optional port. The port is 80 when none is given.
@@ -20773,6 +20775,7 @@ export interface operations {
                      *       "printer": "192.168.1.20:80",
                      *       "started_at": "2026-11-26T10:00:00Z",
                      *       "state": "waiting",
+                     *       "trusts_authority": false,
                      *       "until": "2026-11-26T10:01:15Z"
                      *     }
                      */
@@ -20880,7 +20883,8 @@ export interface operations {
                      *         "serial": "8221-1234567"
                      *       },
                      *       "started_at": "2026-11-26T10:00:00Z",
-                     *       "state": "admitted"
+                     *       "state": "admitted",
+                     *       "trusts_authority": false
                      *     }
                      */
                     "application/json": components["schemas"]["PrinterPairing"];
@@ -20962,7 +20966,8 @@ export interface operations {
                      *       "id": "4f2a9c1e7b3d4a6f8e0c2b5d7a9f1e3c",
                      *       "printer": "192.168.1.20:80",
                      *       "started_at": "2026-11-26T10:00:00Z",
-                     *       "state": "withdrawn"
+                     *       "state": "withdrawn",
+                     *       "trusts_authority": false
                      *     }
                      */
                     "application/json": components["schemas"]["PrinterPairing"];

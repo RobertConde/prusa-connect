@@ -46,6 +46,20 @@ export const storedHostFits = (host: string): boolean => {
 };
 
 /**
+ * Whether a printer takes a host name in a pairing request: at most 20
+ * letters, digits, dots and hyphens, which is all the firmware stores of it.
+ */
+export const pairingHostFits = (host: string): boolean =>
+  /^[A-Za-z0-9.-]{1,20}$/.test(host);
+
+/**
+ * The six digits of a pairing code in two groups of three, the way the
+ * printer shows them after "Code:".
+ */
+export const formatPairingCode = (code: string): string =>
+  code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
+
+/**
  * The models whose name a printer announces until somebody renames it. The
  * firmware names a new printer after its model (LAN_HOSTNAME_DEF in
  * src/common/config.h), and mDNS carries nothing else that says what the

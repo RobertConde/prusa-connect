@@ -4,7 +4,11 @@ import { render } from 'vitest-browser-svelte';
 
 import { expectNoViolations } from '../../test/axe';
 import AddPrinterScreen from './add-printer-screen.svelte';
-import { storedHostFits } from './presentation';
+import {
+  formatPairingCode,
+  pairingHostFits,
+  storedHostFits,
+} from './presentation';
 import type { AddPrinterScreenProps } from './types';
 
 const connection = {
@@ -89,7 +93,7 @@ describe('pairing a printer at its screen', () => {
       .fill('printers.workshop.example.net');
 
     await expect
-      .element(page.getByText(/stores at most 20 characters/))
+      .element(page.getByText(/at most 20 letters, digits, dots and hyphens/))
       .toBeInTheDocument();
   });
 
@@ -124,20 +128,42 @@ describe('pairing a printer at its screen', () => {
     await expect.element(ask()).toHaveAttribute('aria-busy', 'true');
   });
 
+  it('shows no code while the keys are exchanged, and can withdraw then', async () => {
+    const onCancelPairing = vi.fn();
+    await render(AddPrinterScreen, {
+      props: screen({
+        onCancelPairing,
+        pairing: { code: '', printer: '192.168.1.20:80', state: 'preparing' },
+      }),
+    });
+
+    await expect
+      .element(page.getByText(/Agreeing on a code with the printer/))
+      .toBeInTheDocument();
+    expect(page.getByText('Pairing code').query()).toBe(null);
+
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    expect(onCancelPairing).toHaveBeenCalledOnce();
+  });
+
   it('shows the code large while the question is on the printer, and withdraws it', async () => {
     const onCancelPairing = vi.fn();
     await render(AddPrinterScreen, {
       props: screen({
         onCancelPairing,
         pairing: {
-          code: 'K7QX-29FM',
+          code: '629603',
           printer: '192.168.1.20:80',
           state: 'waiting',
+          trustsAuthority: true,
         },
       }),
     });
 
-    await expect.element(page.getByText('K7QX-29FM')).toBeInTheDocument();
+    await expect.element(page.getByText('629 603')).toBeInTheDocument();
+    await expect
+      .element(page.getByText(/trusts this server's own certificate/))
+      .toBeInTheDocument();
     await expect
       .element(page.getByText(/press Yes on the printer/))
       .toBeInTheDocument();
@@ -152,7 +178,7 @@ describe('pairing a printer at its screen', () => {
       props: screen({
         initialStep: 'waiting',
         pairing: {
-          code: 'K7QX-29FM',
+          code: '629603',
           printer: '192.168.1.20:80',
           state: 'approved',
         },
@@ -164,13 +190,29 @@ describe('pairing a printer at its screen', () => {
       .toBeInTheDocument();
   });
 
+  it('warns and shows no code when the exchange was tampered with', async () => {
+    const onPairAgain = vi.fn();
+    await render(AddPrinterScreen, {
+      props: screen({
+        onPairAgain,
+        pairing: { code: '', printer: '192.168.1.20:80', state: 'tampered' },
+      }),
+    });
+
+    await expect
+      .element(page.getByText('Someone may be interfering with the pairing'))
+      .toBeInTheDocument();
+    await page.getByRole('button', { name: 'Pair again' }).click();
+    expect(onPairAgain).toHaveBeenCalledOnce();
+  });
+
   it('offers to pair again after a cancel at the printer', async () => {
     const onPairAgain = vi.fn();
     await render(AddPrinterScreen, {
       props: screen({
         onPairAgain,
         pairing: {
-          code: 'K7QX-29FM',
+          code: '629603',
           printer: '192.168.1.20:80',
           state: 'refused',
         },
@@ -212,7 +254,7 @@ describe('pairing a printer at its screen', () => {
     await rerender(
       screen({
         pairing: {
-          code: 'K7QX-29FM',
+          code: '629603',
           printer: '192.168.1.20:80',
           state: 'waiting',
         },
@@ -230,5 +272,22 @@ describe('storedHostFits', () => {
     expect(storedHostFits('a-long-name.prusa3d.com')).toBe(true);
     expect(storedHostFits('a-much-longer-name-here.prusa3d.com')).toBe(false);
     expect(storedHostFits('my-own-local.connect.prusa3d.com')).toBe(true);
+  });
+});
+
+describe('pairingHostFits', () => {
+  it('holds the firmware rule for the host a pairing sends', () => {
+    expect(pairingHostFits('192.168.100.200')).toBe(true);
+    expect(pairingHostFits('shop.example.net')).toBe(true);
+    expect(pairingHostFits('a-long-name.prusa3d.com')).toBe(false);
+    expect(pairingHostFits('under_score')).toBe(false);
+    expect(pairingHostFits('')).toBe(false);
+  });
+});
+
+describe('formatPairingCode', () => {
+  it('groups the six digits as the printer shows them', () => {
+    expect(formatPairingCode('012144')).toBe('012 144');
+    expect(formatPairingCode('')).toBe('');
   });
 });

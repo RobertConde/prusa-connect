@@ -3,7 +3,8 @@ package printerpairing_test
 import (
 	"context"
 	"errors"
-	"net/netip"
+	"io/fs"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -71,8 +72,9 @@ type rig struct {
 }
 
 // newRig is a service whose own poll never ticks, so a case moves a pairing
-// with Step and the clock alone.
-func newRig(t *testing.T) rig {
+// with Step and the clock alone. authority is what the service reads as its
+// own authority, nil for none.
+func newRig(t *testing.T, authority []byte) rig {
 	t.Helper()
 
 	r := rig{
@@ -82,8 +84,15 @@ func newRig(t *testing.T) rig {
 	}
 
 	r.service = printerpairing.NewService(printerpairing.Options{
-		Client:       printerpairing.NewClient(anyAddress),
-		Admit:        r.admit.admit,
+		Client: printerpairing.NewClient(anyAddress),
+		Admit:  r.admit.admit,
+		Authority: func() ([]byte, error) {
+			if authority == nil {
+				return nil, fs.ErrNotExist
+			}
+
+			return authority, nil
+		},
 		Now:          r.clock.Now,
 		PollInterval: time.Hour,
 	})
@@ -92,18 +101,39 @@ func newRig(t *testing.T) rig {
 	return r
 }
 
-func (r rig) start(t *testing.T) printerpairing.Pairing {
+var plainConnect = printerpairing.Connect{Host: "192.168.1.50", Port: 8080}
+
+func (r rig) startWith(t *testing.T, connect printerpairing.Connect) printerpairing.Pairing {
 	t.Helper()
 
 	started, err := r.service.Start(t.Context(), printerpairing.StartRequest{
 		Printer: r.fake.Address(),
-		Connect: printerpairing.Connect{Host: "192.168.1.50", Port: 8080},
+		Connect: connect,
+		Name:    "Local Connect",
 		By:      "user:alice",
 	})
 	require.NoError(t, err)
-	require.Equal(t, printerpairing.StateWaiting, started.State)
+	require.Equal(t, printerpairing.StatePreparing, started.State)
+	require.Empty(t, started.Code, "no code before the key exchange")
 
 	return started
+}
+
+// show starts a pairing and steps it until both sides show the code.
+func (r rig) show(t *testing.T, connect printerpairing.Connect) printerpairing.Pairing {
+	t.Helper()
+
+	started := r.startWith(t, connect)
+
+	for range 3 {
+		require.True(t, r.service.Step(t.Context(), started.ID))
+	}
+
+	read, err := r.service.Get(started.ID)
+	require.NoError(t, err)
+	require.Equal(t, printerpairing.StateWaiting, read.State)
+
+	return read
 }
 
 func (r rig) state(t *testing.T, id string) printerpairing.State {
@@ -115,178 +145,226 @@ func (r rig) state(t *testing.T, id string) printerpairing.State {
 	return read.State
 }
 
-var loopback = netip.MustParseAddr("127.0.0.1")
+func (r rig) accept(t *testing.T) printerpairingtest.Approval {
+	t.Helper()
 
-func arrival(code string, from netip.Addr) printerpairing.Arrival {
-	return printerpairing.Arrival{Connector: "prusa-xbuddy", Code: code, Serial: "SN1", Model: "1.3.4", From: from}
+	approval, ok := r.fake.Accept()
+	require.True(t, ok, "the printer showed no code to accept")
+
+	return approval
 }
 
-func TestARegistrationAfterTheYesIsApprovedByWhoeverPaired(t *testing.T) {
+func arrival(code, fingerprint, proof string) printerpairing.Arrival {
+	return printerpairing.Arrival{
+		Connector: "prusa-xbuddy", Code: code, Fingerprint: fingerprint, Serial: "SN1", Model: "1.3.4", Proof: proof,
+	}
+}
+
+func TestBothSidesShowTheSameCode(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t)
-	started := r.start(t)
+	r := newRig(t, nil)
+	shown := r.show(t, plainConnect)
 
-	require.True(t, r.service.Step(t.Context(), started.ID), "a question nobody answered still waits")
+	require.Len(t, shown.Code, 6)
+	require.Equal(t, r.fake.Code(), shown.Code)
+	require.False(t, shown.TrustsAuthority)
+}
 
-	r.fake.Accept()
-	require.False(t, r.service.Step(t.Context(), started.ID))
-	require.Equal(t, printerpairing.StateApproved, r.state(t, started.ID))
+func TestARegistrationWithTheProofIsApprovedByWhoeverPaired(t *testing.T) {
+	t.Parallel()
 
-	require.True(t, r.service.Arrived(t.Context(), arrival("REGCODE001", loopback)))
+	r := newRig(t, nil)
+	shown := r.show(t, plainConnect)
+	approval := r.accept(t)
+
+	require.False(t, r.service.Step(t.Context(), shown.ID))
+	require.Equal(t, printerpairing.StateApproved, r.state(t, shown.ID))
+
+	require.True(t, r.service.Arrived(t.Context(), arrival("REGCODE001", "FP1", approval.Proof("FP1"))))
 	require.Equal(t, []string{"REGCODE001"}, r.admit.approved())
 	require.Equal(t, []string{"user:alice"}, r.admit.by,
 		"the printer is admitted by the person who paired it, so it is theirs")
 
-	read, err := r.service.Get(started.ID)
+	read, err := r.service.Get(shown.ID)
 	require.NoError(t, err)
 	require.Equal(t, printerpairing.StateAdmitted, read.State)
 	require.Equal(t, "device-REGCODE001", read.Admitted.DeviceID)
 	require.Equal(t, "SN1", read.Admitted.Serial)
 }
 
-func TestARegistrationBeforeTheYesWaitsForIt(t *testing.T) {
+func TestAProofIsTheYesEvenBeforeThePollHearsIt(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t)
-	started := r.start(t)
+	r := newRig(t, nil)
+	shown := r.show(t, plainConnect)
+	approval := r.accept(t)
 
-	require.True(t, r.service.Arrived(t.Context(), arrival("EARLY00001", loopback)))
-	require.Empty(t, r.admit.approved(), "nobody at the printer has said yes yet")
-
-	r.fake.Accept()
-	r.service.Step(t.Context(), started.ID)
-
-	require.Equal(t, []string{"EARLY00001"}, r.admit.approved())
-	require.Equal(t, printerpairing.StateAdmitted, r.state(t, started.ID))
+	// The printer registers the moment the person presses yes, which can be
+	// before this server's next poll. Only the printer holds the key, and it
+	// sends the proof only after the yes.
+	require.True(t, r.service.Arrived(t.Context(), arrival("QUICK00001", "FP2", approval.Proof("FP2"))))
+	require.Equal(t, printerpairing.StateAdmitted, r.state(t, shown.ID))
+	require.False(t, r.service.Step(t.Context(), shown.ID), "an admitted pairing is not polled")
 }
 
-func TestARegistrationBeforeACancelIsNeverApproved(t *testing.T) {
+func TestARegistrationWithoutTheProofWaitsForAPerson(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t)
-	started := r.start(t)
+	r := newRig(t, nil)
+	shown := r.show(t, plainConnect)
+	approval := r.accept(t)
+	r.service.Step(t.Context(), shown.ID)
 
-	require.True(t, r.service.Arrived(t.Context(), arrival("EARLY00002", loopback)))
-
-	r.fake.Cancel()
-	r.service.Step(t.Context(), started.ID)
-
-	require.Equal(t, printerpairing.StateRefused, r.state(t, started.ID))
-	require.Empty(t, r.admit.approved(), "a person at the printer said no")
-}
-
-func TestAQuestionThatClosedUnansweredApprovesNothing(t *testing.T) {
-	t.Parallel()
-
-	r := newRig(t)
-	started := r.start(t)
-
-	require.True(t, r.service.Arrived(t.Context(), arrival("EARLY00003", loopback)))
-
-	// The printer forgets a question it timed out, and forgets an approval it
-	// already answered. The two look the same from here.
-	r.fake.TimeOut()
-	r.service.Step(t.Context(), started.ID)
-
-	require.Equal(t, printerpairing.StateExpired, r.state(t, started.ID))
+	require.False(t, r.service.Arrived(t.Context(), arrival("NOPROOF001", "FP3", "")))
+	require.False(t, r.service.Arrived(t.Context(), arrival("OTHERFP001", "FP4", approval.Proof("FP3"))),
+		"the proof is bound to the fingerprint the registration carries")
+	require.False(t, r.service.Arrived(t.Context(), arrival("GUESSED001", "FP3", strings.Repeat("0", 64))))
 	require.Empty(t, r.admit.approved())
-}
+	require.Equal(t, printerpairing.StateApproved, r.state(t, shown.ID), "the pairing still waits for its printer")
 
-func TestARegistrationFromAnotherAddressIsNotThePairings(t *testing.T) {
-	t.Parallel()
-
-	r := newRig(t)
-	started := r.start(t)
-
-	r.fake.Accept()
-	r.service.Step(t.Context(), started.ID)
-
-	require.False(t, r.service.Arrived(t.Context(), arrival("STRANGER01", netip.MustParseAddr("192.168.1.99"))))
-	require.False(t, r.service.Arrived(t.Context(), arrival("NOWHERE001", netip.Addr{})))
-	require.Empty(t, r.admit.approved())
-	require.Equal(t, printerpairing.StateApproved, r.state(t, started.ID),
-		"the pairing still waits for its own printer")
-
-	require.True(t, r.service.Arrived(t.Context(), arrival("MAPPED0001", netip.MustParseAddr("::ffff:127.0.0.1"))),
-		"an IPv4 address seen on an IPv6 socket is the same printer")
-	require.Equal(t, []string{"MAPPED0001"}, r.admit.approved())
+	require.True(
+		t,
+		r.service.Arrived(t.Context(), arrival("UPPER00001", "FP3", strings.ToUpper(approval.Proof("FP3")))),
+		"hex is hex in either case",
+	)
 }
 
 func TestAPairingApprovesOneRegistration(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t)
-	started := r.start(t)
+	r := newRig(t, nil)
+	shown := r.show(t, plainConnect)
+	approval := r.accept(t)
+	r.service.Step(t.Context(), shown.ID)
 
-	r.fake.Accept()
-	r.service.Step(t.Context(), started.ID)
-
-	require.True(t, r.service.Arrived(t.Context(), arrival("FIRST00001", loopback)))
-	require.False(t, r.service.Arrived(t.Context(), arrival("SECOND0001", loopback)),
-		"a second registration from the address waits for a person")
+	require.True(t, r.service.Arrived(t.Context(), arrival("FIRST00001", "FP5", approval.Proof("FP5"))))
+	require.False(t, r.service.Arrived(t.Context(), arrival("SECOND0001", "FP5", approval.Proof("FP5"))),
+		"a proof replayed is not a second printer")
 	require.Equal(t, []string{"FIRST00001"}, r.admit.approved())
 }
 
 func TestARegistrationAfterTheWindowWaitsForAPerson(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t)
-	started := r.start(t)
-
-	r.fake.Accept()
-	r.service.Step(t.Context(), started.ID)
+	r := newRig(t, nil)
+	shown := r.show(t, plainConnect)
+	approval := r.accept(t)
+	r.service.Step(t.Context(), shown.ID)
 
 	r.clock.Add(printerpairing.RegistrationWindow + time.Second)
 
-	require.False(t, r.service.Arrived(t.Context(), arrival("LATE000001", loopback)))
+	require.False(t, r.service.Arrived(t.Context(), arrival("LATE000001", "FP6", approval.Proof("FP6"))))
 	require.Empty(t, r.admit.approved())
-	require.Equal(t, printerpairing.StateExpired, r.state(t, started.ID))
+	require.Equal(t, printerpairing.StateExpired, r.state(t, shown.ID))
 }
 
 func TestAQuestionNobodyAnswersRunsOut(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t)
-	started := r.start(t)
+	r := newRig(t, nil)
+	shown := r.show(t, plainConnect)
 
 	r.clock.Add(printerpairing.QuestionWindow + time.Second)
 
+	require.False(t, r.service.Step(t.Context(), shown.ID))
+	require.Equal(t, printerpairing.StateExpired, r.state(t, shown.ID))
+}
+
+func TestAQuestionThePrinterClosedEndsThePairing(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, nil)
+	shown := r.show(t, plainConnect)
+
+	r.fake.TimeOut()
+
+	require.False(t, r.service.Step(t.Context(), shown.ID))
+	require.Equal(t, printerpairing.StateExpired, r.state(t, shown.ID))
+}
+
+func TestAPersonWhoCancelsAtThePrinterRefuses(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, nil)
+	shown := r.show(t, plainConnect)
+
+	r.fake.Cancel()
+
+	require.False(t, r.service.Step(t.Context(), shown.ID))
+	require.Equal(t, printerpairing.StateRefused, r.state(t, shown.ID))
+}
+
+func TestABrokenCommitmentShowsNoCode(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, nil)
+	r.fake.Tamper()
+	started := r.startWith(t, plainConnect)
+
+	require.True(t, r.service.Step(t.Context(), started.ID))
+	require.True(t, r.service.Step(t.Context(), started.ID))
 	require.False(t, r.service.Step(t.Context(), started.ID))
-	require.Equal(t, printerpairing.StateExpired, r.state(t, started.ID))
-	require.False(t, r.service.Arrived(t.Context(), arrival("LATE000002", loopback)))
+
+	read, err := r.service.Get(started.ID)
+	require.NoError(t, err)
+	require.Equal(t, printerpairing.StateTampered, read.State)
+	require.Empty(t, read.Code, "a code from a broken exchange would be a code the man in the middle chose")
+	require.False(t, r.fake.Open(), "the pairing was left open on the printer")
+}
+
+func TestAPrinterDiallingWithTLSIsAskedToTrustThisServersAuthority(t *testing.T) {
+	t.Parallel()
+
+	der := []byte("the authority of this server, in DER")
+	r := newRig(t, der)
+	tls := printerpairing.Connect{Host: "192.168.1.50", Port: 8443, TLS: true}
+
+	shown := r.show(t, tls)
+	require.True(t, shown.TrustsAuthority)
+	require.Equal(t, r.fake.Code(), shown.Code, "the hash of the authority is in both transcripts")
+
+	approval := r.accept(t)
+	require.Equal(t, der, approval.Authority, "the printer installs what this server sent")
+}
+
+func TestAPrinterDiallingWithoutTLSIsAskedToTrustNothing(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, []byte("an authority"))
+	shown := r.show(t, plainConnect)
+
+	require.False(t, shown.TrustsAuthority)
+	require.Empty(t, r.fake.Requests()[0].Connect.CA)
 }
 
 func TestAWithdrawnPairingApprovesNothing(t *testing.T) {
 	t.Parallel()
 
-	t.Run("while the question is on the screen", func(t *testing.T) {
+	t.Run("while the code is on the screen", func(t *testing.T) {
 		t.Parallel()
 
-		r := newRig(t)
-		started := r.start(t)
+		r := newRig(t, nil)
+		shown := r.show(t, plainConnect)
 
-		cancelled, err := r.service.Cancel(t.Context(), started.ID)
+		cancelled, err := r.service.Cancel(t.Context(), shown.ID)
 		require.NoError(t, err)
 		require.Equal(t, printerpairing.StateWithdrawn, cancelled.State)
-		require.False(t, r.fake.Showing(), "the question was left on the printer's screen")
-		require.False(t, r.service.Arrived(t.Context(), arrival("AFTER00001", loopback)))
-		require.Empty(t, r.admit.approved())
+		require.False(t, r.fake.Open(), "the pairing was left on the printer")
 	})
 
 	t.Run("after the yes", func(t *testing.T) {
 		t.Parallel()
 
-		r := newRig(t)
-		started := r.start(t)
+		r := newRig(t, nil)
+		shown := r.show(t, plainConnect)
+		approval := r.accept(t)
+		r.service.Step(t.Context(), shown.ID)
 
-		r.fake.Accept()
-		r.service.Step(t.Context(), started.ID)
-
-		cancelled, err := r.service.Cancel(t.Context(), started.ID)
+		cancelled, err := r.service.Cancel(t.Context(), shown.ID)
 		require.NoError(t, err)
 		require.Equal(t, printerpairing.StateWithdrawn, cancelled.State)
-		require.False(t, r.service.Arrived(t.Context(), arrival("AFTER00002", loopback)))
+		require.False(t, r.service.Arrived(t.Context(), arrival("AFTER00002", "FP7", approval.Proof("FP7"))))
 		require.Empty(t, r.admit.approved())
 	})
 }
@@ -294,35 +372,34 @@ func TestAWithdrawnPairingApprovesNothing(t *testing.T) {
 func TestAnApprovalThatFailsLeavesTheRegistrationToAPerson(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t)
+	r := newRig(t, nil)
 	r.admit.fail = errors.New("the store is gone")
-	started := r.start(t)
+	shown := r.show(t, plainConnect)
+	approval := r.accept(t)
+	r.service.Step(t.Context(), shown.ID)
 
-	r.fake.Accept()
-	r.service.Step(t.Context(), started.ID)
-
-	require.True(t, r.service.Arrived(t.Context(), arrival("FAILS00001", loopback)))
-	require.Equal(t, printerpairing.StateApproved, r.state(t, started.ID),
+	require.True(t, r.service.Arrived(t.Context(), arrival("FAILS00001", "FP8", approval.Proof("FP8"))))
+	require.Equal(t, printerpairing.StateApproved, r.state(t, shown.ID),
 		"the pairing did not admit anything, so it does not say it did")
 }
 
 func TestOnePrinterHasOnePairingOpen(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t)
-	r.start(t)
+	r := newRig(t, nil)
+	r.startWith(t, plainConnect)
 
-	_, err := r.service.Start(t.Context(), printerpairing.StartRequest{
-		Printer: r.fake.Address(),
-		Connect: printerpairing.Connect{Host: "192.168.1.50", Port: 8080},
-	})
+	_, err := r.service.Start(
+		t.Context(),
+		printerpairing.StartRequest{Printer: r.fake.Address(), Connect: plainConnect},
+	)
 	require.ErrorIs(t, err, printerpairing.ErrOpen)
 }
 
-func TestAServerAddressThePrinterCannotUseIsRefusedBeforeItIsSent(t *testing.T) {
+func TestWhatThePrinterCannotUseIsRefusedBeforeItIsSent(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t)
+	r := newRig(t, nil)
 
 	for _, connect := range []printerpairing.Connect{
 		{Host: "", Port: 8080},
@@ -330,11 +407,19 @@ func TestAServerAddressThePrinterCannotUseIsRefusedBeforeItIsSent(t *testing.T) 
 		{Host: "127.0.0.1", Port: 8080},
 		{Host: "0.0.0.0", Port: 8080},
 		{Host: "192.168.1.50:8080", Port: 8080},
-		{Host: "a-very-long-name.for-a-workshop.example", Port: 8080},
+		{Host: "under_score", Port: 8080},
+		{Host: "printers.workshop.lan", Port: 8080},
 		{Host: "192.168.1.50", Port: 0},
 	} {
 		_, err := r.service.Start(t.Context(), printerpairing.StartRequest{Printer: r.fake.Address(), Connect: connect})
 		require.ErrorIs(t, err, printerpairing.ErrConnect, connect.Host)
+	}
+
+	for _, name := range []string{"a name over twenty bytes", "tab\there", "Žluťoučký"} {
+		_, err := r.service.Start(t.Context(), printerpairing.StartRequest{
+			Printer: r.fake.Address(), Connect: plainConnect, Name: name,
+		})
+		require.ErrorIs(t, err, printerpairing.ErrConnect, name)
 	}
 
 	require.Empty(t, r.fake.Requests(), "a request the printer would refuse was sent")
@@ -343,7 +428,7 @@ func TestAServerAddressThePrinterCannotUseIsRefusedBeforeItIsSent(t *testing.T) 
 func TestAnUnknownPairingIsNotFound(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t)
+	r := newRig(t, nil)
 
 	_, err := r.service.Get("nothing")
 	require.ErrorIs(t, err, printerpairing.ErrUnknownPairing)
@@ -352,9 +437,10 @@ func TestAnUnknownPairingIsNotFound(t *testing.T) {
 	require.ErrorIs(t, err, printerpairing.ErrUnknownPairing)
 }
 
-// TestThePollHearsTheYesOnItsOwn runs the service's own timer against the
-// fake, so the loop that calls Step is covered too.
-func TestThePollHearsTheYesOnItsOwn(t *testing.T) {
+// TestThePollRunsTheExchangeOnItsOwn runs the service's own timer against the
+// fake, so the loop that calls Step is covered too, and the printer registers
+// from its yes as the firmware does.
+func TestThePollRunsTheExchangeOnItsOwn(t *testing.T) {
 	t.Parallel()
 
 	fake := printerpairingtest.New(t)
@@ -367,25 +453,30 @@ func TestThePollHearsTheYesOnItsOwn(t *testing.T) {
 	})
 	t.Cleanup(service.Close)
 
-	started, err := service.Start(t.Context(), printerpairing.StartRequest{
-		Printer: fake.Address(),
-		Connect: printerpairing.Connect{Host: "192.168.1.50", Port: 8080},
+	fake.OnApprove(func(approval printerpairingtest.Approval) {
+		go service.Arrived(context.Background(), arrival("LOOPED0001", "FP9", approval.Proof("FP9")))
 	})
+
+	started, err := service.Start(
+		t.Context(),
+		printerpairing.StartRequest{Printer: fake.Address(), Connect: plainConnect},
+	)
 	require.NoError(t, err)
-
-	require.Eventually(t, func() bool { return fake.Polls() > 0 }, 5*time.Second, 5*time.Millisecond)
-
-	fake.Accept()
 
 	require.Eventually(t, func() bool {
 		read, readErr := service.Get(started.ID)
 
-		return readErr == nil && read.State == printerpairing.StateApproved
+		return readErr == nil && read.State == printerpairing.StateWaiting && read.Code == fake.Code()
 	}, 5*time.Second, 5*time.Millisecond)
 
-	polls := fake.Polls()
+	_, ok := fake.Accept()
+	require.True(t, ok)
 
-	require.True(t, service.Arrived(t.Context(), arrival("LOOPED0001", loopback)))
+	require.Eventually(t, func() bool {
+		read, readErr := service.Get(started.ID)
+
+		return readErr == nil && read.State == printerpairing.StateAdmitted
+	}, 5*time.Second, 5*time.Millisecond)
+
 	require.Equal(t, []string{"LOOPED0001"}, admitted.approved())
-	require.Equal(t, polls, fake.Polls(), "the printer was asked again after it answered")
 }

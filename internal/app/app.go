@@ -416,7 +416,7 @@ func serveOver(
 	admissions := newRegistrations(built.admissions, fleet)
 
 	// A printer paired at its own screen is approved through the same surface.
-	pairings := newPrinterPairings(admissions, built.admissions, logger, opts.pairingPermit)
+	pairings := newPrinterPairings(admissions, built.admissions, logger, opts, core.Frontend)
 	defer pairings.Close()
 
 	// The origins the registration events are published on. Without this a

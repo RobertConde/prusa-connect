@@ -10,9 +10,10 @@ const READ = `GET /api/v1/printer-pairings/${ID}`;
 
 const row = (state: string) => ({
   id: ID,
-  code: 'K7QX-29FM',
+  ...(state === 'preparing' ? {} : { code: '629603' }),
   printer: '192.168.1.20:80',
   connect: { host: '192.168.1.50', port: 8080, tls: false },
+  trusts_authority: false,
   state,
   started_at: '2026-11-26T10:00:00Z',
 });
@@ -63,9 +64,9 @@ describe('the printer pairing store', () => {
   });
 
   it('sends the request and follows the pairing until the printer joined', async () => {
-    const answers = ['waiting', 'approved', 'admitted'];
+    const answers = ['preparing', 'waiting', 'approved', 'admitted'];
     const { client, calls } = stubClient({
-      'POST /api/v1/printer-pairings': json(201, row('waiting')),
+      'POST /api/v1/printer-pairings': json(201, row('preparing')),
       [READ]: () => json(200, row(answers.shift() ?? 'admitted')),
     });
     const clock = manualTimer();
@@ -74,14 +75,18 @@ describe('the printer pairing store', () => {
     await store.start(request);
 
     expect(store.pairing).toEqual({
-      code: 'K7QX-29FM',
+      code: '',
       printer: '192.168.1.20:80',
-      state: 'waiting',
+      state: 'preparing',
+      trustsAuthority: false,
     });
     expect(JSON.parse(calls[0]?.body ?? '{}')).toEqual(request);
 
     await clock.tick();
+    expect(store.pairing?.state).toBe('preparing');
+    await clock.tick();
     expect(store.pairing?.state).toBe('waiting');
+    expect(store.pairing?.code).toBe('629603');
     await clock.tick();
     expect(store.pairing?.state).toBe('approved');
     await clock.tick();

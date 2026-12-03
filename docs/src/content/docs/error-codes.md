@@ -1094,7 +1094,7 @@ The printer cannot use the server address in the request.
 - **retryable** no
 - **occurrence detail** shown
 - **parameters** none
-- **what to do** Give an address the printer reaches this server at: not localhost, at most 35 characters, and a port between 1 and 65535.
+- **what to do** Give an address the printer reaches this server at: not localhost, at most 20 letters, digits, dots and hyphens, and a port between 1 and 65535. A name is at most 20 bytes of printable ASCII.
 
 ### `core.printer/PAIRING_UNREACHABLE` {#core-printer-pairing-unreachable}
 
