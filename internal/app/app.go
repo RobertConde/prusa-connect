@@ -442,11 +442,7 @@ func serveOver(
 	// one confinement rule.
 	// A module that reads a file type for the core reads that one file
 	// through a handle the host makes per call.
-	handles := newFileHandles()
-	storageReader := storagePlane{
-		graph: graph, stores: stores{host: supervision.host}, previews: previews, incoming: incoming,
-		analysis: newFileAnalysis(supervision.host, handles, analysisBytes),
-	}
+	storageReader, handles := newStoragePlane(graph, supervision.host, previews, incoming, analysisBytes)
 
 	supervision.storages.bind(storageReader)
 	supervision.storages.bindHandles(stores{host: supervision.host}, handles)
