@@ -3010,6 +3010,8 @@
   "primitives.lineChart.region": "{label}, od {from} do {to}",
   "primitives.lineChart.summary": "{name}, poslední {latest}, nejnižší {lowest}, nejvyšší {highest}",
   "primitives.lineChart.threshold": "{label}, {value}",
+  "primitives.materialArt.filament": "Filament",
+  "primitives.materialArt.resin": "Pryskyřice",
   "primitives.materialSwatch.colour": "Barva filamentu",
   "primitives.materialSwatch.noColour": "Barva není zaznamenána",
   "primitives.next": "Další",
