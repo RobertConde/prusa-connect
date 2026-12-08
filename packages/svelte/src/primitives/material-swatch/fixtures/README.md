@@ -2,7 +2,7 @@
 
 Two photos from the [OpenPrintTag database](https://github.com/OpenPrintTag/openprinttag-database),
 which is MIT licensed, copyright Prusa Research. The stories of MaterialSwatch
-show them, so a story needs no network. They are not part of
+and MaterialPill show them, so a story needs no network. They are not part of
 the published package.
 
 | file                              | material                    | source                                                                                  |
