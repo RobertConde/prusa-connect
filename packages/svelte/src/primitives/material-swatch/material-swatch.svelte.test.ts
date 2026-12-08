@@ -110,6 +110,27 @@ describe('MaterialSwatch', () => {
       await expect.poll(photo).toBeNull();
     });
 
+    it('reveals the photo once it has loaded and drops the drawing', async () => {
+      const container = await draw({
+        material: { name: 'PLA', colorRgba: '#fa6831' },
+        photo: PHOTO,
+      });
+
+      await userEvent.tab();
+      await expect.poll(photo).not.toBeNull();
+
+      // A loaded photo leaves `opacity-0` and the drawing that stood in for it.
+      await expect
+        .poll(() => photo()?.classList.contains('opacity-0'))
+        .toBe(false);
+      expect(
+        document.querySelector('[data-slot="material-swatch-art"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-slot="material-swatch"]'),
+      ).not.toBeNull();
+    });
+
     it('takes no focus of its own when told it sits inside a control', async () => {
       const container = await draw({
         material: { name: 'PLA', colorRgba: '#1b1b1f' },
@@ -117,7 +138,7 @@ describe('MaterialSwatch', () => {
         focusable: false,
       });
 
-      expect(swatch(container).getAttribute('tabindex')).toBe('-1');
+      expect(swatch(container).hasAttribute('tabindex')).toBe(false);
       expect(container.querySelector('button')).toBeNull();
     });
 

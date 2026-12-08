@@ -8,8 +8,9 @@ export interface MaterialArtProps {
   materialClass?: string | undefined;
   /**
    * The material's colour as CSS, such as `#fa6831` or `#fa6831ff`. The parts
-   * of the drawing in the material's colour take it. Without one they take
-   * the theme's muted text colour.
+   * of the drawing in the material's colour take it. Without one, or with
+   * anything but `#rrggbb` or `#rrggbbaa`, they take the theme's muted text
+   * colour.
    */
   colorRgba?: string | undefined;
   /**

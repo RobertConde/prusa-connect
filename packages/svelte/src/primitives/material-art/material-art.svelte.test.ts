@@ -49,6 +49,23 @@ describe('MaterialArt', () => {
     expect(getComputedStyle(painted!).fill).toBe('rgb(255, 112, 65)');
   });
 
+  it.each(['red; background: url(//x.example/a)', '#fff', 'rgb(1 2 3)'])(
+    'refuses %s and draws in the muted colour',
+    async (colorRgba) => {
+      const art = await draw({ colorRgba });
+
+      expect(art.style.getPropertyValue('--material-colour')).toBe(
+        'var(--muted-foreground)',
+      );
+    },
+  );
+
+  it('takes a colour with an alpha byte', async () => {
+    const art = await draw({ colorRgba: '#ff7041cc' });
+
+    expect(art.style.getPropertyValue('--material-colour')).toBe('#ff7041cc');
+  });
+
   it('falls back to the muted text colour without a colour', async () => {
     const art = await draw();
 

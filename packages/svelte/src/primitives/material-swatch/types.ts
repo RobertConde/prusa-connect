@@ -13,6 +13,11 @@ export interface MaterialSwatchProps {
   /**
    * The address of a photo of the filament. When set, the photo shows in a
    * tooltip while the swatch is hovered or focused.
+   *
+   * The address has to be of the app's own origin, or a `data:` or `blob:`
+   * address, because the page's content security policy allows no other
+   * image. Any other address shows "No photo". A tap on a touch screen does
+   * not open the photo.
    */
   photo?: string | undefined;
   /**

@@ -69,7 +69,7 @@
     <Tooltip>
       <TooltipTrigger>
         {#snippet child({ props }: { props: Record<string, unknown> })}
-          {@render box({ ...props, tabindex: focusable ? 0 : -1 })}
+          {@render box({ ...props, tabindex: focusable ? 0 : undefined })}
         {/snippet}
       </TooltipTrigger>
       <TooltipContent sideOffset={4}>

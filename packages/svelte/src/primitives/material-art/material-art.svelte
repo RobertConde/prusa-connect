@@ -34,7 +34,14 @@
           : 'primitives.materialArt.filament',
       ),
   );
-  const colour = $derived(colorRgba ?? 'var(--muted-foreground)');
+  // A colour can come from a printer, and any other text in a style attribute
+  // could add a CSS rule of the printer's choice. Only #rrggbb and #rrggbbaa
+  // pass; anything else draws in the muted colour.
+  const colour = $derived(
+    colorRgba !== undefined && /^#[\da-f]{6}([\da-f]{2})?$/i.test(colorRgba)
+      ? colorRgba
+      : 'var(--muted-foreground)',
+  );
 </script>
 
 <span
