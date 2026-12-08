@@ -90,6 +90,9 @@
   };
 
   const onKey = (event: KeyboardEvent): void => {
+    // Ctrl or Cmd with + - 0 is the browser's zoom, and Alt with an arrow is
+    // its back and forward. They are not the viewer's keys.
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
     const moves: Record<string, () => void> = {
       ArrowLeft: () => viewer?.turn(STEP, 0),
       ArrowRight: () => viewer?.turn(-STEP, 0),
@@ -118,6 +121,7 @@
   {#if loading}
     <Skeleton
       class="size-full"
+      role="status"
       aria-label={t('primitives.modelViewer.loading')}
     />
   {:else if error !== undefined || empty || unavailable || mesh === undefined}

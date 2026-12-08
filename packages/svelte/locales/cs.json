@@ -3013,7 +3013,7 @@
   "primitives.materialSwatch.colour": "Barva filamentu",
   "primitives.materialSwatch.noColour": "Barva není zaznamenána",
   "primitives.modelViewer.empty": "Model nemá žádné plochy k zobrazení.",
-  "primitives.modelViewer.hint": "Tažením otočíš, kolečkem nebo sevřením přiblížíš.",
+  "primitives.modelViewer.hint": "Tažením otočíš, kolečkem nebo sevřením přiblížíš. Šipky model otáčejí a 0 vrátí první pohled.",
   "primitives.modelViewer.loading": "Načítám model",
   "primitives.modelViewer.reset": "Obnovit pohled",
   "primitives.modelViewer.unavailable": "Tento prohlížeč neumí model zobrazit ve 3D.",

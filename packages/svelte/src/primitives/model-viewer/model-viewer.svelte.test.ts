@@ -74,6 +74,7 @@ describe('ModelViewer', () => {
 
     expect(container.querySelector('[data-slot="skeleton"]')).not.toBeNull();
     expect(box(container)).toBeNull();
+    await expectNoViolations(container);
   });
 
   it('says why a model cannot be shown', async () => {

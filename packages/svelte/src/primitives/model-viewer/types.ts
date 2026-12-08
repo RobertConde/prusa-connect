@@ -28,7 +28,8 @@ export interface ModelViewerProps {
   /**
    * A CSS colour that tints every part without a colour of its own, such as
    * the chosen filament's. A very dark colour is lifted toward grey so the
-   * form still shows.
+   * form still shows. A new colour draws the model again, so the view goes
+   * back to the first one.
    */
   colour?: string | undefined;
   /** The model is being read: a skeleton stands in its place. */
